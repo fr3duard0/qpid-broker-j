@@ -86,6 +86,7 @@ import org.apache.qpid.server.queue.AbstractQueue.QueueEntryFilter;
 import org.apache.qpid.server.store.MessageEnqueueRecord;
 import org.apache.qpid.server.store.StoredMessage;
 import org.apache.qpid.server.store.TransactionLogResource;
+import org.apache.qpid.server.transport.AMQPConnection;
 import org.apache.qpid.server.util.Action;
 import org.apache.qpid.server.virtualhost.MessageDestinationIsAlternateException;
 import org.apache.qpid.server.virtualhost.QueueManagingVirtualHost;
@@ -587,6 +588,32 @@ abstract class AbstractQueueTestBase extends UnitTestBase
         assertNull(_queue.getOwner());
 
         _consumer.close();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testDeletedQueueReleasesExclusiveOwner() throws Exception
+    {
+        _queue.close();
+        final Map<String, Object> attributes = new HashMap<>(_arguments);
+        attributes.put(Queue.NAME, _qname);
+        attributes.put(Queue.EXCLUSIVE, ExclusivityPolicy.CONNECTION);
+        _queue = _virtualHost.createChild(Queue.class, attributes);
+
+        final ServerMessage<?> messageA = createMessage(24L);
+        _consumer = (QueueConsumer<?,?>) _queue.addConsumer(_consumerTarget, null, messageA.getClass(), "test",
+                EnumSet.of(ConsumerOption.ACQUIRES, ConsumerOption.SEES_REQUEUES), 0);
+        assertEquals("mock connection", _queue.getOwner());
+
+        final AMQPConnection<?> connection = _consumerTarget.getSession().getAMQPConnection();
+        final ArgumentCaptor<Action> clearOwnerAction = ArgumentCaptor.forClass(Action.class);
+        verify(connection).addDeleteTask(clearOwnerAction.capture());
+
+        _queue.delete();
+
+        assertTrue(_queue.isDeleted(), "Queue should be deleted");
+        verify(connection).removeDeleteTask(clearOwnerAction.getValue());
+        assertNull(_queue.getOwner(), "Deleted queue should not reference its former exclusive owner");
     }
 
     @Test

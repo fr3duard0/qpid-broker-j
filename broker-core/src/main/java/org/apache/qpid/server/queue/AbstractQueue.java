@@ -760,17 +760,18 @@ public abstract class AbstractQueue<X extends AbstractQueue<X>>
     @Override
     public String getOwner()
     {
-        if (_exclusiveOwner instanceof String)
+        final Object owner = _exclusiveOwner;
+        if (owner instanceof String)
         {
-            return (String) _exclusiveOwner;
+            return (String) owner;
         }
-        else if (_exclusiveOwner instanceof ConfiguredObject)
+        else if (owner instanceof ConfiguredObject)
         {
-            return ((ConfiguredObject<?>) _exclusiveOwner).getName();
+            return ((ConfiguredObject<?>) owner).getName();
         }
-        else if (_exclusiveOwner instanceof Principal)
+        else if (owner instanceof Principal)
         {
-            return ((Principal) _exclusiveOwner).getName();
+            return ((Principal) owner).getName();
         }
         return null;
     }
@@ -2032,6 +2033,9 @@ public abstract class AbstractQueue<X extends AbstractQueue<X>>
 
             performQueueDeleteTasks();
 
+            // the delete tasks detach the owner's ClearOwnerAction, so a deleted queue must drop the owner itself
+            _exclusiveOwner = null;
+
             _deleteQueueDepthFuture.complete(queueDepthMessages);
 
             _transactions.clear();
@@ -3225,6 +3229,8 @@ public abstract class AbstractQueue<X extends AbstractQueue<X>>
     @Override
     public boolean verifySessionAccess(final AMQPSession<?,?> session)
     {
+        // read once, deletion may reset the owner concurrently
+        final Object owner = _exclusiveOwner;
         boolean allowed;
         switch(_exclusive)
         {
@@ -3232,17 +3238,18 @@ public abstract class AbstractQueue<X extends AbstractQueue<X>>
                 allowed = true;
                 break;
             case SESSION:
-                allowed = _exclusiveOwner == null || _exclusiveOwner == session;
+                allowed = owner == null || owner == session;
                 break;
             case CONNECTION:
-                allowed = _exclusiveOwner == null || _exclusiveOwner == session.getAMQPConnection();
+                allowed = owner == null || owner == session.getAMQPConnection();
                 break;
             case PRINCIPAL:
-                allowed = _exclusiveOwner == null || Objects.equals(((Principal) _exclusiveOwner).getName(),
-                                                                    session.getAMQPConnection().getAuthorizedPrincipal().getName());
+                allowed = owner == null
+                          || Objects.equals(((Principal) owner).getName(),
+                                            session.getAMQPConnection().getAuthorizedPrincipal().getName());
                 break;
             case CONTAINER:
-                allowed = _exclusiveOwner == null || _exclusiveOwner.equals(session.getAMQPConnection().getRemoteContainerName());
+                allowed = owner == null || owner.equals(session.getAMQPConnection().getRemoteContainerName());
                 break;
             case LINK:
                 allowed = _exclusiveSubscriber == null || _exclusiveSubscriber.getSession() == session;
