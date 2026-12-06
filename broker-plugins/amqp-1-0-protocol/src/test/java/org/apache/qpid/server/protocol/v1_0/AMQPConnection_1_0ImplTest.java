@@ -28,17 +28,24 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.net.SocketAddress;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+
+import javax.security.auth.Subject;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -57,8 +64,10 @@ import org.apache.qpid.server.plugin.ProtocolEngineCreator;
 import org.apache.qpid.server.protocol.v1_0.type.UnsignedInteger;
 import org.apache.qpid.server.protocol.v1_0.type.transport.Close;
 import org.apache.qpid.server.protocol.v1_0.type.transport.ConnectionError;
+import org.apache.qpid.server.protocol.v1_0.type.transport.End;
 import org.apache.qpid.server.protocol.v1_0.type.transport.Error;
 import org.apache.qpid.server.protocol.v1_0.type.transport.Open;
+import org.apache.qpid.server.security.SubjectExecutionContext;
 import org.apache.qpid.server.transport.AggregateTicker;
 import org.apache.qpid.server.transport.ByteBufferSender;
 import org.apache.qpid.server.transport.MultiVersionProtocolEngine;
@@ -327,6 +336,43 @@ class AMQPConnection_1_0ImplTest extends UnitTestBase
     }
 
     @Test
+    void testTransportLossReleasesSessionsHeldInChannelTables() throws Exception
+    {
+        stubNetworkAndPort();
+        final AMQPConnection_1_0Impl connection = createConnectionAwaitingOpen();
+        createDelegatingEngine(connection);
+        setConnectionState(connection, ConnectionState.OPENED);
+
+        final Session_1_0 session = mock(Session_1_0.class);
+        final Session_1_0[] receivingSessions = new Session_1_0[4];
+        final Session_1_0[] sendingSessions = new Session_1_0[4];
+        receivingSessions[1] = session;
+        sendingSessions[0] = session;
+        setField(connection, "_receivingSessions", receivingSessions);
+        setField(connection, "_sendingSessions", sendingSessions);
+        when(session.getSubjectExecutionContext()).thenReturn(SubjectExecutionContext.create(new Subject()));
+        doAnswer(invocation -> {
+            connection.sessionEnded(session);
+            return null;
+        }).when(session).remoteEnd(any(End.class));
+        getSessions(connection).add(session);
+        connection.notifyWork(session);
+
+        connection.closed();
+        connection.notifyWork(session);
+
+        assertTrue(connection.isClosed());
+        verify(session).remoteEnd(any(End.class));
+        assertTrue(getSessions(connection).isEmpty(), "Closed connection should not list ended sessions");
+        assertTrue(((Set<?>) getField(connection, "_sessionsWithWork")).isEmpty(),
+                "Closed connection should not reference sessions with pending work");
+        assertTrue(Arrays.stream(receivingSessions).allMatch(Objects::isNull),
+                "Closed connection should not reference sessions by receiving channel");
+        assertTrue(Arrays.stream(sendingSessions).allMatch(Objects::isNull),
+                "Closed connection should not reference sessions by sending channel");
+    }
+
+    @Test
     void testCloseBeforeOpenDoesNotCompleteProtocolClose() throws Exception
     {
         stubNetworkAndPort();
@@ -390,8 +436,28 @@ class AMQPConnection_1_0ImplTest extends UnitTestBase
     private void setConnectionState(final AMQPConnection_1_0Impl connection,
                                     final ConnectionState state) throws Exception
     {
-        final Field field = AMQPConnection_1_0Impl.class.getDeclaredField("_connectionState");
+        setField(connection, "_connectionState", state);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Collection<Session_1_0> getSessions(final AMQPConnection_1_0Impl connection) throws Exception
+    {
+        return (Collection<Session_1_0>) getField(connection, "_sessions");
+    }
+
+    private Object getField(final AMQPConnection_1_0Impl connection, final String name) throws Exception
+    {
+        final Field field = AMQPConnection_1_0Impl.class.getDeclaredField(name);
         field.setAccessible(true);
-        field.set(connection, state);
+        return field.get(connection);
+    }
+
+    private void setField(final AMQPConnection_1_0Impl connection,
+                          final String name,
+                          final Object value) throws Exception
+    {
+        final Field field = AMQPConnection_1_0Impl.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(connection, value);
     }
 }

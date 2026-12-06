@@ -1124,12 +1124,27 @@ public class AMQPConnection_1_0Impl extends AbstractAMQPConnection<AMQPConnectio
         }
         finally
         {
+            releaseSessionReferences();
             final NamedAddressSpace virtualHost = getAddressSpace();
             if (virtualHost != null)
             {
                 virtualHost.deregisterConnection(this);
             }
         }
+    }
+
+    private void releaseSessionReferences()
+    {
+        // without END frames the channel tables still hold the ended sessions; pending work never runs after close
+        if (_receivingSessions != null)
+        {
+            Arrays.fill(_receivingSessions, null);
+        }
+        if (_sendingSessions != null)
+        {
+            Arrays.fill(_sendingSessions, null);
+        }
+        _sessionsWithWork.clear();
     }
 
     private void closeConnection(ErrorCondition errorCondition, String description)
@@ -1508,7 +1523,15 @@ public class AMQPConnection_1_0Impl extends AbstractAMQPConnection<AMQPConnectio
     @Override
     public void notifyWork(final AMQPSession<?,?> sessionModel)
     {
-        _sessionsWithWork.add(sessionModel);
+        if (!isClosed())
+        {
+            _sessionsWithWork.add(sessionModel);
+            // re-check: endpointClosed() may have released the sessions between the check and the add
+            if (isClosed())
+            {
+                _sessionsWithWork.remove(sessionModel);
+            }
+        }
         notifyWork();
     }
 
