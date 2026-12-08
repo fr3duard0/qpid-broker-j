@@ -351,7 +351,8 @@ class AMQPConnection_1_0ImplTest extends UnitTestBase
         setField(connection, "_receivingSessions", receivingSessions);
         setField(connection, "_sendingSessions", sendingSessions);
         when(session.getSubjectExecutionContext()).thenReturn(SubjectExecutionContext.create(new Subject()));
-        doAnswer(invocation -> {
+        doAnswer(invocation ->
+        {
             connection.sessionEnded(session);
             return null;
         }).when(session).remoteEnd(any(End.class));
